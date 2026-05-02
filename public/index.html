@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>WSL Search Tool</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <main class="shell">
+      <section class="panel">
+        <h1>WSL Search</h1>
+        <form id="search-form">
+          <label>
+            <span>Search text</span>
+            <input id="query" name="query" type="search" autocomplete="off" required autofocus>
+          </label>
+          <label>
+            <span>Search in</span>
+            <select id="source" name="source">
+              <option value="wsl" selected>WSL distros</option>
+              <option value="windows">Windows</option>
+              <option value="all">Windows + WSL</option>
+            </select>
+          </label>
+          <div class="grid">
+            <label>
+              <span>WSL root</span>
+              <input id="root" name="root" type="text" value="/home" required>
+            </label>
+            <label>
+              <span>Limit</span>
+              <input id="maxResults" name="maxResults" type="number" min="1" max="500" value="100">
+            </label>
+          </div>
+          <label>
+            <span>Windows scope</span>
+            <select id="windowsScope" name="windowsScope">
+              <option value="profile" selected>Current profile</option>
+              <option value="all">All drives</option>
+              <option value="drive">Selected drive</option>
+              <option value="custom">Custom folder</option>
+            </select>
+          </label>
+          <div class="grid">
+            <label>
+              <span>Windows drive</span>
+              <select id="windowsDrive" name="windowsDrive">
+                <option value="C:\">C:\</option>
+              </select>
+            </label>
+            <label>
+              <span>Windows root</span>
+              <input id="windowsRoot" name="windowsRoot" type="text" placeholder="C:\Users">
+            </label>
+          </div>
+          <label>
+            <span>Last edited</span>
+            <select id="modifiedWithinDays" name="modifiedWithinDays">
+              <option value="">Any time</option>
+              <option value="1">Last 24 hours</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
+            </select>
+          </label>
+          <input type="hidden" name="distro" value="all">
+          <fieldset>
+            <legend>Mode</legend>
+            <label class="choice">
+              <input type="radio" name="mode" value="content">
+              <span>File contents</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="mode" value="filename" checked>
+              <span>File names</span>
+            </label>
+          </fieldset>
+          <button id="search-button" type="submit">Search</button>
+        </form>
+      </section>
+      <section class="results">
+        <div class="results-head">
+          <h2>Results</h2>
+          <span id="status">Ready</span>
+        </div>
+        <ol id="results-list"></ol>
+      </section>
+    </main>
+    <script src="formPayload.js"></script>
+    <script src="searchClient.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

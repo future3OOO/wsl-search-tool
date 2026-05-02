@@ -1,0 +1,24 @@
+{
+  "name": "wsl-search-tool",
+  "version": "1.1.1",
+  "private": true,
+  "description": "Local GUI search tool for WSL distros and Windows drives.",
+  "productName": "WSL Search Tool",
+  "main": "src/electron/main.js",
+  "scripts": {
+    "app": "electron .",
+    "icon": "node scripts/generate-icon.js",
+    "ripgrep": "node scripts/prepare-ripgrep.js",
+    "package:win": "npm run icon && npm run ripgrep && electron-packager . \"WSL Search Tool\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=assets/icon.ico --extra-resource=assets/icon.ico --extra-resource=assets/rg.exe --ignore=\"^/(dist|\\.tmp|test|scripts)(/|$)\" --ignore=\"^/server\\.js$\"",
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.0.0",
+    "@vscode/ripgrep": "^1.17.1",
+    "electron": "^41.4.0"
+  }
+}

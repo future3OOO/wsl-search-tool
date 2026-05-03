@@ -282,6 +282,40 @@ test("runSearch resolves a forward-slash Windows file path with spaces directly"
   }
 });
 
+test("runSearch does not let direct path queries escape a selected Windows root", { skip: !IS_WINDOWS }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "wsl-search-root-test-"));
+  const selectedRoot = join(root, "selected");
+  const outsideRoot = join(root, "outside");
+  const outsideFile = join(outsideRoot, "secret.md");
+  mkdirSync(selectedRoot);
+  mkdirSync(outsideRoot);
+  writeFileSync(outsideFile, "secret");
+
+  const adapter = createWindowsSearchAdapter({
+    runCommand: async () => {
+      throw new Error("broad search should not run");
+    },
+    runFilenameSearch: async () => {
+      throw new Error("broad search should not run");
+    },
+  });
+
+  try {
+    assert.deepEqual(
+      await adapter.runSearch({
+        source: "windows",
+        query: `${selectedRoot}\\..\\outside\\secret.md`,
+        mode: "filename",
+        root: selectedRoot,
+        maxResults: "10",
+      }),
+      []
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("listDrives returns discovered Windows drive roots", async () => {
   const adapter = createWindowsSearchAdapter({
     runCommand: async () => "C:\\\r\nE:\\\r\n",

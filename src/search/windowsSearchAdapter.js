@@ -31,9 +31,23 @@ function normalizeComparableWindowsRoot(value) {
   return normalizeWindowsRoot(value).replace(/\\+$/, "").toLowerCase();
 }
 
+function resolveWindowsPath(value) {
+  return path.win32.resolve(normalizeWindowsRoot(value));
+}
+
+function normalizeComparableResolvedWindowsPath(value) {
+  return resolveWindowsPath(value).replace(/\\+$/, "").toLowerCase();
+}
+
 function driveTargetForPath(filePath) {
   const match = /^[a-zA-Z]:[\\/]/.exec(filePath);
   return match ? `${match[0][0].toUpperCase()}:\\` : "Windows";
+}
+
+function isPathWithinRoot(filePath, root) {
+  const normalizedPath = normalizeComparableResolvedWindowsPath(filePath);
+  const normalizedRoot = normalizeComparableResolvedWindowsPath(root);
+  return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}\\`);
 }
 
 function validateWindowsSearchInput(input) {
@@ -293,16 +307,38 @@ function matchesFilenameSearch(filePath, terms) {
   return terms.every((term) => candidate.includes(term));
 }
 
-function isModifiedWithin(filePath, modifiedWithinDays) {
+function isModifiedWithin(filePath, modifiedWithinDays, stats) {
   if (!modifiedWithinDays) {
     return true;
   }
   try {
     const cutoff = Date.now() - Number(modifiedWithinDays) * 86400000;
-    return statSync(filePath).mtimeMs >= cutoff;
+    return (stats || statSync(filePath)).mtimeMs >= cutoff;
   } catch {
     return false;
   }
+}
+
+function directFilePathResult(search, roots) {
+  if (search.mode !== "filename" || !isWindowsAbsolutePath(search.query)) {
+    return null;
+  }
+
+  const filePath = resolveWindowsPath(search.query);
+  if (!roots.some((root) => isPathWithinRoot(filePath, root))) {
+    return [];
+  }
+
+  try {
+    const stats = statSync(filePath);
+    if (!stats.isFile() || !isModifiedWithin(filePath, search.modifiedWithinDays, stats)) {
+      return [];
+    }
+  } catch {
+    return [];
+  }
+
+  return [{ source: "windows", target: driveTargetForPath(filePath), path: filePath }];
 }
 
 function runCommand(command, timeoutMs) {
@@ -430,6 +466,12 @@ function createWindowsSearchAdapter(options = {}) {
     listDrives,
     async runSearch(input) {
       const search = validateWindowsSearchInput(input);
+      const directRoots = search.root === ALL_WINDOWS_DRIVES ? [driveTargetForPath(search.query)] : [search.root];
+      const directResult = directFilePathResult(search, directRoots);
+      if (directResult) {
+        return directResult.slice(0, search.maxResults);
+      }
+
       const roots =
         search.root === ALL_WINDOWS_DRIVES
           ? await listDrives()

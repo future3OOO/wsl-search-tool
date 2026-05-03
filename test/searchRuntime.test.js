@@ -32,6 +32,118 @@ test("runSearch routes Windows searches to the Windows adapter", async () => {
   assert.deepEqual(calls, [{ source: "windows", query: "file", windowsRoot: "D:\\", root: "D:\\" }]);
 });
 
+test("runSearch routes Windows path queries to Windows even when WSL is the default source", async () => {
+  const calls = [];
+  const runtime = createSearchRuntime({
+    wslAdapter: {
+      runSearch: async () => {
+        throw new Error("WSL search should not run for a Windows path query.");
+      },
+    },
+    windowsAdapter: {
+      runSearch: async (payload) => {
+        calls.push(payload);
+        return [{ source: "windows", target: "C:\\", path: "C:\\Users\\Example User\\file.md" }];
+      },
+    },
+  });
+
+  assert.deepEqual(await runtime.runSearch({ query: "C:/Users/Example User/file.md", root: "/home" }), [
+    { source: "windows", target: "C:\\", path: "C:\\Users\\Example User\\file.md" },
+  ]);
+  assert.deepEqual(calls, [
+    { source: "windows", query: "C:/Users/Example User/file.md", windowsRoot: "all", root: "all" },
+  ]);
+});
+
+test("runSearch routes Windows path queries to Windows without waiting for WSL when source is all", async () => {
+  const calls = [];
+  let wslCalls = 0;
+  const runtime = createSearchRuntime({
+    wslAdapter: {
+      runSearch: async () => {
+        wslCalls += 1;
+        throw new Error("WSL search should not run for a Windows path query.");
+      },
+    },
+    windowsAdapter: {
+      runSearch: async (payload) => {
+        calls.push(payload);
+        return [{ source: "windows", target: "D:\\", path: "D:\\Projects\\file.md" }];
+      },
+    },
+  });
+
+  assert.deepEqual(
+    await runtime.runSearch({
+      source: "all",
+      query: "D:/Projects/file.md",
+      root: "/home",
+      windowsRoot: "all",
+      maxResults: "10",
+    }),
+    [{ source: "windows", target: "D:\\", path: "D:\\Projects\\file.md" }]
+  );
+  assert.deepEqual(calls, [
+    { source: "windows", query: "D:/Projects/file.md", windowsRoot: "all", maxResults: 10, root: "all" },
+  ]);
+  assert.equal(wslCalls, 0);
+});
+
+test("runSearch keeps Windows path-like content queries on the default WSL source", async () => {
+  const runtime = createSearchRuntime({
+    wslAdapter: {
+      runSearch: async (payload) => [{ distro: "Ubuntu-24.04", path: `/home/me/${payload.query}.txt` }],
+    },
+    windowsAdapter: {
+      runSearch: async () => {
+        throw new Error("Windows search should not run for WSL content search text.");
+      },
+    },
+  });
+
+  assert.deepEqual(await runtime.runSearch({ query: "C:/logs/app.log", mode: "content", root: "/home" }), [
+    { source: "wsl", target: "Ubuntu-24.04", distro: "Ubuntu-24.04", path: "/home/me/C:/logs/app.log.txt" },
+  ]);
+});
+
+test("runSearch keeps Windows path-like content queries on both sources when source is all", async () => {
+  const calls = [];
+  const runtime = createSearchRuntime({
+    wslAdapter: {
+      runSearch: async (payload) => {
+        calls.push(["wsl", payload]);
+        return [{ distro: "Ubuntu-24.04", path: "/home/me/content-hit.txt" }];
+      },
+    },
+    windowsAdapter: {
+      runSearch: async (payload) => {
+        calls.push(["windows", payload]);
+        return [{ source: "windows", target: "C:\\", path: "C:\\content-hit.txt" }];
+      },
+    },
+  });
+
+  assert.deepEqual(
+    await runtime.runSearch({
+      source: "all",
+      query: "C:/logs/app.log",
+      mode: "content",
+      root: "/home",
+      windowsRoot: "all",
+      maxResults: "10",
+    }),
+    [
+      { source: "wsl", target: "Ubuntu-24.04", distro: "Ubuntu-24.04", path: "/home/me/content-hit.txt" },
+      { source: "windows", target: "C:\\", path: "C:\\content-hit.txt" },
+    ]
+  );
+  assert.deepEqual(calls, [
+    ["wsl", { source: "wsl", query: "C:/logs/app.log", mode: "content", root: "/home", windowsRoot: "all", maxResults: 10 }],
+    ["windows", { source: "windows", query: "C:/logs/app.log", mode: "content", root: "all", windowsRoot: "all", maxResults: 10 }],
+  ]);
+});
+
 test("runSearch leaves blank Windows root unset so the Windows adapter can use its default", async () => {
   const calls = [];
   const runtime = createSearchRuntime({

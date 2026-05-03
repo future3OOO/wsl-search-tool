@@ -4,6 +4,7 @@ const { createWindowsSearchAdapter } = require("./windowsSearchAdapter");
 const SOURCE_WSL = "wsl";
 const SOURCE_WINDOWS = "windows";
 const SOURCE_ALL = "all";
+const ALL_WINDOWS_DRIVES = "all";
 const DEFAULT_MAX_RESULTS = 100;
 const MAX_ALLOWED_RESULTS = 500;
 const VALID_SOURCES = new Set([SOURCE_WSL, SOURCE_WINDOWS, SOURCE_ALL]);
@@ -22,6 +23,10 @@ function searchSource(input) {
     throw new Error("Unsupported search source.");
   }
   return source;
+}
+
+function isWindowsPathQuery(value) {
+  return /^[a-zA-Z]:[\\/]/.test(String(value || "").trim());
 }
 
 function normalizeWslResult(result) {
@@ -65,6 +70,14 @@ function createSearchRuntime(options = {}) {
 
       if (source === SOURCE_WINDOWS) {
         return windowsAdapter.runSearch(windowsSearchPayload(payload));
+      }
+
+      if ((source === SOURCE_WSL || source === SOURCE_ALL) && isWindowsPathQuery(payload.query)) {
+        const pathPayload = { ...payload, source: SOURCE_WINDOWS, windowsRoot: ALL_WINDOWS_DRIVES };
+        if (source === SOURCE_ALL) {
+          pathPayload.maxResults = parsePositiveInteger(payload.maxResults, DEFAULT_MAX_RESULTS);
+        }
+        return windowsAdapter.runSearch(windowsSearchPayload(pathPayload));
       }
 
       if (source === SOURCE_ALL) {

@@ -36,6 +36,12 @@ function driveTargetForPath(filePath) {
   return match ? `${match[0][0].toUpperCase()}:\\` : "Windows";
 }
 
+function isPathWithinRoot(filePath, root) {
+  const normalizedPath = normalizeWindowsRoot(filePath).toLowerCase();
+  const normalizedRoot = normalizeComparableWindowsRoot(root);
+  return normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}\\`);
+}
+
 function validateWindowsSearchInput(input) {
   const query = String(input.query || "").trim();
   const mode = String(input.mode || "filename").trim();
@@ -305,6 +311,28 @@ function isModifiedWithin(filePath, modifiedWithinDays) {
   }
 }
 
+function directFilePathResult(search, roots) {
+  if (!isWindowsAbsolutePath(search.query)) {
+    return null;
+  }
+
+  const filePath = normalizeWindowsRoot(search.query);
+  if (!roots.some((root) => isPathWithinRoot(filePath, root))) {
+    return [];
+  }
+
+  try {
+    const stats = statSync(filePath);
+    if (!stats.isFile() || !isModifiedWithin(filePath, search.modifiedWithinDays)) {
+      return [];
+    }
+  } catch {
+    return [];
+  }
+
+  return [{ source: "windows", target: driveTargetForPath(filePath), path: filePath }];
+}
+
 function runCommand(command, timeoutMs) {
   return new Promise((resolve, reject) => {
     const controller = new AbortController();
@@ -430,6 +458,12 @@ function createWindowsSearchAdapter(options = {}) {
     listDrives,
     async runSearch(input) {
       const search = validateWindowsSearchInput(input);
+      const directRoots = search.root === ALL_WINDOWS_DRIVES ? [driveTargetForPath(search.query)] : [search.root];
+      const directResult = directFilePathResult(search, directRoots);
+      if (directResult) {
+        return directResult.slice(0, search.maxResults);
+      }
+
       const roots =
         search.root === ALL_WINDOWS_DRIVES
           ? await listDrives()

@@ -29,6 +29,10 @@ function isWindowsPathQuery(value) {
   return /^[a-zA-Z]:[\\/]/.test(String(value || "").trim());
 }
 
+function isFilenameMode(value) {
+  return String(value || "filename").trim() === "filename";
+}
+
 function normalizeWslResult(result) {
   return {
     source: SOURCE_WSL,
@@ -72,7 +76,7 @@ function createSearchRuntime(options = {}) {
         return windowsAdapter.runSearch(windowsSearchPayload(payload));
       }
 
-      if ((source === SOURCE_WSL || source === SOURCE_ALL) && isWindowsPathQuery(payload.query)) {
+      if ((source === SOURCE_WSL || source === SOURCE_ALL) && isFilenameMode(payload.mode) && isWindowsPathQuery(payload.query)) {
         const pathPayload = { ...payload, source: SOURCE_WINDOWS, windowsRoot: ALL_WINDOWS_DRIVES };
         if (source === SOURCE_ALL) {
           pathPayload.maxResults = parsePositiveInteger(payload.maxResults, DEFAULT_MAX_RESULTS);

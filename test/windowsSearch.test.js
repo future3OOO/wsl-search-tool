@@ -316,6 +316,43 @@ test("runSearch does not let direct path queries escape a selected Windows root"
   }
 });
 
+test("runSearch treats Windows path-like content queries as content search text", { skip: !IS_WINDOWS }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "wsl-search-content-path-test-"));
+  const pathLikeFile = join(root, "app.log");
+  const contentHit = join(root, "content-hit.txt");
+  const commandCalls = [];
+  mkdirSync(root, { recursive: true });
+  writeFileSync(pathLikeFile, "different content");
+  writeFileSync(contentHit, pathLikeFile.replace(/\\/g, "/"));
+
+  const adapter = createWindowsSearchAdapter({
+    runCommand: async (command) => {
+      commandCalls.push(command);
+      return `${contentHit}\0`;
+    },
+    runFilenameSearch: async () => {
+      throw new Error("filename search should not run for content mode.");
+    },
+  });
+
+  try {
+    assert.deepEqual(
+      await adapter.runSearch({
+        source: "windows",
+        query: pathLikeFile.replace(/\\/g, "/"),
+        mode: "content",
+        root,
+        maxResults: "10",
+      }),
+      [{ source: "windows", target: driveTargetForTestPath(contentHit), path: contentHit }]
+    );
+    assert.equal(commandCalls.length, 1);
+    assert.equal(extractCommandConfig(commandCalls[0]).mode, "content");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("listDrives returns discovered Windows drive roots", async () => {
   const adapter = createWindowsSearchAdapter({
     runCommand: async () => "C:\\\r\nE:\\\r\n",

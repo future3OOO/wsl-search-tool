@@ -320,7 +320,7 @@ function isModifiedWithin(filePath, modifiedWithinDays, stats) {
 }
 
 function directFilePathResult(search, roots) {
-  if (!isWindowsAbsolutePath(search.query)) {
+  if (search.mode !== "filename" || !isWindowsAbsolutePath(search.query)) {
     return null;
   }
 

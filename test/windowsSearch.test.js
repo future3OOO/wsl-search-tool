@@ -15,6 +15,7 @@ const {
   parseWindowsSearchOutput,
   resolveRipgrepPath,
   runCommand,
+  runFilenameSearch,
   validateWindowsOpenInput,
   validateWindowsSearchInput,
 } = require("../src/search/windowsSearchAdapter");
@@ -112,7 +113,7 @@ test("buildWindowsSearchCommand creates an indexed selected-root filename search
   assert.match(script, /Search\.CollatorDSO/);
   assert.match(script, /SYSTEMINDEX/);
   assert.match(script, /SELECT TOP \$maxResults/);
-  assert.match(script, /System\.FileName/);
+  assert.match(script, /System\.ItemPathDisplay/);
   assert.match(script, /Write\(\$file\.FullName \+ \[char\]0\)/);
   assert.deepEqual(extractCommandConfig(command), {
     query: "project notes",
@@ -136,7 +137,25 @@ test("buildWindowsSearchCommand avoids filesystem walking for filename searches"
 
   assert.match(script, /Search\.CollatorDSO/);
   assert.match(script, /System\.ItemPathDisplay/);
+  assert.doesNotMatch(script, /System\.ItemTypeText <> 'File folder'/);
+  assert.doesNotMatch(script, /PSIsContainer\) \{ continue \}/);
   assert.doesNotMatch(script, /Get-ChildItem -LiteralPath \$current -File/);
+});
+
+test("buildWindowsSearchCommand treats path-like filename terms as literal full-path terms", () => {
+  const command = buildWindowsSearchCommand({
+    query: "Downloads/deep-python-module-architecture-prd.md",
+    mode: "filename",
+    modifiedWithinDays: "",
+    maxResults: 10,
+    roots: ["C:\\Users\\Me"],
+  });
+
+  const script = decodePowerShellCommand(command);
+
+  assert.match(script, /\$pathTerm = \$term\.Replace\('\//);
+  assert.match(script, /System\.ItemPathDisplay LIKE/);
+  assert.doesNotMatch(script, /System\.FileName LIKE/);
 });
 
 test("buildWindowsSearchCommand applies content and last-edited filters", () => {
@@ -250,6 +269,40 @@ test("runSearch uses filename filesystem search for all-drive filename searches"
   ]);
 });
 
+test("runSearch uses filename filesystem search for path-like profile filename searches", { skip: !HAS_USERPROFILE }, async () => {
+  const commandCalls = [];
+  const filenameCalls = [];
+  const profileRoot = process.env.USERPROFILE.replace(/\//g, "\\");
+  const adapter = createWindowsSearchAdapter({
+    runCommand: async (command) => {
+      commandCalls.push(command);
+      return "indexed search should not run";
+    },
+    runFilenameSearch: async (search) => {
+      filenameCalls.push(search);
+      return `${profileRoot}\\.codex\\plans\\tdd-seam-and-deep-modules-prd-v2.md\0`;
+    },
+  });
+
+  assert.deepEqual(
+    await adapter.runSearch({
+      query: ".codex/plans/tdd-seam-and-deep-modules-prd-v2.md",
+      mode: "filename",
+      root: profileRoot,
+      maxResults: "10",
+    }),
+    [
+      {
+        source: "windows",
+        target: driveTargetForTestPath(profileRoot),
+        path: `${profileRoot}\\.codex\\plans\\tdd-seam-and-deep-modules-prd-v2.md`,
+      },
+    ]
+  );
+  assert.deepEqual(commandCalls, []);
+  assert.deepEqual(filenameCalls[0].roots, [profileRoot]);
+});
+
 test("runSearch resolves a forward-slash Windows file path with spaces directly", { skip: !IS_WINDOWS }, async () => {
   const root = mkdtempSync(join(tmpdir(), "wsl-search path test-"));
   const directory = join(root, "test-driven development");
@@ -276,6 +329,36 @@ test("runSearch resolves a forward-slash Windows file path with spaces directly"
         maxResults: "10",
       }),
       [{ source: "windows", target: driveTargetForTestPath(filePath), path: filePath }]
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runSearch resolves an exact Windows directory path directly", { skip: !IS_WINDOWS }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "wsl-search-dir-path-test-"));
+  const directory = join(root, ".codex-plans");
+  mkdirSync(directory);
+
+  const adapter = createWindowsSearchAdapter({
+    runCommand: async () => {
+      throw new Error("broad search should not run");
+    },
+    runFilenameSearch: async () => {
+      throw new Error("broad search should not run");
+    },
+  });
+
+  try {
+    assert.deepEqual(
+      await adapter.runSearch({
+        source: "windows",
+        query: directory,
+        mode: "filename",
+        root,
+        maxResults: "10",
+      }),
+      [{ source: "windows", target: driveTargetForTestPath(directory), path: directory }]
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -359,6 +442,34 @@ test("listDrives returns discovered Windows drive roots", async () => {
   });
 
   assert.deepEqual(await adapter.listDrives(), ["C:\\", "E:\\"]);
+});
+
+test("runFilenameSearch finds hidden dot paths and slash path fragments", { skip: !IS_WINDOWS }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "wsl-search-hidden-path-test-"));
+  const directory = join(root, ".codex", "plans");
+  const filePath = join(directory, "tdd-seam-and-deep-modules-prd-v2.md");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(filePath, "prd");
+
+  try {
+    const output = await runFilenameSearch(
+      {
+        query: ".codex/plans/tdd-seam-and-deep-modules-prd-v2.md",
+        mode: "filename",
+        root,
+        modifiedWithinDays: "",
+        maxResults: 10,
+        roots: [root],
+      },
+      10000
+    );
+
+    assert.deepEqual(parseWindowsSearchOutput(output), [
+      { source: "windows", target: driveTargetForTestPath(filePath), path: filePath },
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("runSearch parses indexed filename results", { skip: !HAS_USERPROFILE }, async () => {

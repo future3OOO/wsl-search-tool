@@ -15,6 +15,10 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+function escapeWslCommandArgument(value) {
+  return String(value).replace(/\$/g, "\\$");
+}
+
 function parsePositiveInteger(value, fallback) {
   const parsed = Number.parseInt(value, 10);
   if (!Number.isFinite(parsed) || parsed < 1) {
@@ -27,13 +31,34 @@ function splitSearchTerms(query) {
   return query.split(/\s+/).filter(Boolean);
 }
 
+function parseWslUncPath(value) {
+  const normalized = String(value || "").trim().replace(/\\/g, "/");
+  const match = normalized.match(/^\/\/wsl(?:\.localhost|\$)\/([^/]+)(\/.*)?$/i);
+  if (!match || !match[1]) {
+    return null;
+  }
+  return { distro: match[1], path: match[2] || "/" };
+}
+
+function normalizeWslRoot(root) {
+  if (root === "/") {
+    return root;
+  }
+  return root.replace(/\/+$/, "") || "/";
+}
+
 function buildPruneExpression() {
   return PRUNED_DIRECTORY_NAMES.map((name) => `-name ${shellQuote(name)}`).join(" -o ");
 }
 
-function buildFindFilesCommand(root, filePredicates) {
+function buildFindPathsCommand(root) {
   const pruneExpression = buildPruneExpression();
-  return `find ${root} \\( -type d \\( ${pruneExpression} \\) -prune \\) -o -type f${filePredicates} -print0 2>/dev/null`;
+  return `find ${root} \\( -type d \\( ${pruneExpression} \\) -prune \\) -o \\( -type f -o -type d \\) -print0 2>/dev/null`;
+}
+
+function buildFindDirectoriesCommand(root) {
+  const pruneExpression = buildPruneExpression();
+  return `find ${root} \\( -type d \\( ${pruneExpression} \\) -prune \\) -o -type d -print0 2>/dev/null`;
 }
 
 function buildRipgrepFilesCommand(root) {
@@ -84,9 +109,11 @@ function buildPythonMtimeFilter(modifiedWithinDays, maxResults) {
 
 function validateSearchInput(input) {
   const root = String(input.root || DEFAULT_ROOT).trim();
-  const query = String(input.query || "").trim();
+  const rawQuery = String(input.query || "").trim();
+  const wslUncPath = parseWslUncPath(rawQuery);
+  const query = wslUncPath ? wslUncPath.path : rawQuery;
   const mode = String(input.mode || "content").trim();
-  const distro = String(input.distro || ALL_DISTROS).trim();
+  const distro = wslUncPath ? wslUncPath.distro : String(input.distro || ALL_DISTROS).trim();
   const modifiedWithinDays = String(input.modifiedWithinDays || "").trim();
   const maxResults = parsePositiveInteger(input.maxResults, DEFAULT_MAX_RESULTS);
 
@@ -107,6 +134,24 @@ function validateSearchInput(input) {
   }
 
   return { distro, root, query, mode, modifiedWithinDays, maxResults };
+}
+
+function buildDirectPathPrefix(search) {
+  const root = shellQuote(normalizeWslRoot(search.root));
+  const query = shellQuote(search.query);
+  const output = search.modifiedWithinDays
+    ? `find "$candidate" -maxdepth 0 -mtime -${search.modifiedWithinDays} -print0 2>/dev/null`
+    : `printf '%s\\0' "$candidate"`;
+
+  return [
+    `root_path=${root}`,
+    `candidate=${query}`,
+    "under_root=0",
+    "[ \"$root_path\" = \"/\" ] && under_root=1",
+    "[ \"$candidate\" = \"$root_path\" ] && under_root=1",
+    "case \"$candidate\" in \"$root_path\"/*) under_root=1 ;; esac",
+    `if [ -e "$candidate" ] && [ "$under_root" = "1" ]; then ${output}; exit 0; fi`,
+  ].join("; ");
 }
 
 function validateOpenInput(input) {
@@ -134,26 +179,23 @@ function buildSearchScript(search) {
   let searchCommand;
 
   if (search.mode === "filename") {
-    const namePredicates = splitSearchTerms(search.query)
-      .map((term) => `-iname ${shellQuote(`*${term}*`)}`)
-      .join(" ");
-    const fastFileList = `${buildRipgrepFilesCommand(root)} | ${buildNullSeparatedTermFilters(search.query)}`;
-    const fallbackFileList = buildFindFilesCommand(root, ` ${namePredicates}${modifiedPredicate}`);
+    const fastPathList = `{ ${buildRipgrepFilesCommand(root)}; ${buildFindDirectoriesCommand(root)}; } | ${buildNullSeparatedTermFilters(search.query)}`;
+    const fallbackPathList = `${buildFindPathsCommand(root)} | ${buildNullSeparatedTermFilters(search.query)}`;
     const filteredFileList = search.modifiedWithinDays
-      ? `${fastFileList} | ${buildPythonMtimeFilter(search.modifiedWithinDays, maxResults)}`
-      : fastFileList;
-    searchCommand = `if command -v rg >/dev/null 2>&1; then ${filteredFileList}; else ${fallbackFileList}; fi | head -z -n ${maxResults}`;
-    return `timeout ${WSL_SEARCH_TIMEOUT_SECONDS}s bash -lc ${shellQuote(searchCommand)}`;
+      ? `${fastPathList} | ${buildPythonMtimeFilter(search.modifiedWithinDays, maxResults)}`
+      : fastPathList;
+    searchCommand = `${buildDirectPathPrefix(search)}; if command -v rg >/dev/null 2>&1; then ${filteredFileList}; else ${fallbackPathList}${modifiedPredicate ? ` | ${buildPythonMtimeFilter(search.modifiedWithinDays, maxResults)}` : ""}; fi | head -z -n ${maxResults}`;
+    return escapeWslCommandArgument(`timeout ${WSL_SEARCH_TIMEOUT_SECONDS}s bash -lc ${shellQuote(searchCommand)}`);
   }
 
   if (search.modifiedWithinDays) {
     const mtimeFilter = buildPythonMtimeFilter(search.modifiedWithinDays, maxResults);
     searchCommand = `if command -v rg >/dev/null 2>&1; then rg -i -l -0 -F --hidden --glob '!.git' --glob '!node_modules' --glob '!.cache' --glob '!.venv' --glob '!__pycache__' -- ${query} ${root}; else grep -RIlZ --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.cache --exclude-dir=.venv --exclude-dir=__pycache__ -- ${query} ${root} 2>/dev/null; fi | ${mtimeFilter} | head -z -n ${maxResults}`;
-    return `timeout ${WSL_SEARCH_TIMEOUT_SECONDS}s bash -lc ${shellQuote(searchCommand)}`;
+    return escapeWslCommandArgument(`timeout ${WSL_SEARCH_TIMEOUT_SECONDS}s bash -lc ${shellQuote(searchCommand)}`);
   }
 
   searchCommand = `if command -v rg >/dev/null 2>&1; then rg -i -l -0 -F --hidden --glob '!.git' --glob '!node_modules' --glob '!.cache' -- ${query} ${root}; else grep -RIlZ --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.cache -- ${query} ${root} 2>/dev/null; fi | head -z -n ${maxResults}`;
-  return `timeout ${WSL_SEARCH_TIMEOUT_SECONDS}s bash -lc ${shellQuote(searchCommand)}`;
+  return escapeWslCommandArgument(`timeout ${WSL_SEARCH_TIMEOUT_SECONDS}s bash -lc ${shellQuote(searchCommand)}`);
 }
 
 function buildSearchCommand(input) {

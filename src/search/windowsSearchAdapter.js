@@ -137,9 +137,9 @@ function buildWindowsSearchCommand(search) {
     "if ($scopeClauses.Count -eq 0) { exit 0 }",
     "$whereClauses = @()",
     "$whereClauses += '(' + ($scopeClauses -join ' OR ') + ')'",
-    "$whereClauses += \"System.ItemTypeText <> 'File folder'\"",
     "foreach ($term in $terms) {",
-    "  $whereClauses += \"System.FileName LIKE '%\" + (Escape-LikeLiteral $term) + \"%'\"",
+    "  $pathTerm = $term.Replace('/', [string][char]92)",
+    "  $whereClauses += \"System.ItemPathDisplay LIKE '%\" + (Escape-LikeLiteral $pathTerm) + \"%'\"",
     "}",
     "if ($modifiedWithinDays) {",
     "  $cutoff = (Get-Date).AddDays(-[int]$modifiedWithinDays).ToString('yyyy-MM-ddTHH:mm:ss')",
@@ -157,7 +157,6 @@ function buildWindowsSearchCommand(search) {
     "  while ($reader.Read() -and $count -lt $maxResults) {",
     "    $path = [string]$reader.GetValue(0)",
     "    try { $file = Get-Item -LiteralPath $path -ErrorAction Stop } catch { continue }",
-    "    if ($file.PSIsContainer) { continue }",
     "    [Console]::Out.Write($file.FullName + [char]0)",
     "    $count += 1",
     "  }",
@@ -294,16 +293,18 @@ function resolveRipgrepPath(options = {}) {
   return candidates.find((candidate) => candidate && fileExists(candidate)) || "rg";
 }
 
+function normalizeFilenameComparable(value) {
+  return String(value || "").trim().toLowerCase().replace(/\\/g, "/");
+}
+
 function splitSearchTerms(query) {
-  return String(query || "")
-    .trim()
-    .toLowerCase()
+  return normalizeFilenameComparable(query)
     .split(/\s+/)
     .filter(Boolean);
 }
 
 function matchesFilenameSearch(filePath, terms) {
-  const candidate = String(filePath || "").toLowerCase();
+  const candidate = normalizeFilenameComparable(filePath);
   return terms.every((term) => candidate.includes(term));
 }
 
@@ -331,7 +332,7 @@ function directFilePathResult(search, roots) {
 
   try {
     const stats = statSync(filePath);
-    if (!stats.isFile() || !isModifiedWithin(filePath, search.modifiedWithinDays, stats)) {
+    if ((!stats.isFile() && !stats.isDirectory()) || !isModifiedWithin(filePath, search.modifiedWithinDays, stats)) {
       return [];
     }
   } catch {
@@ -339,6 +340,11 @@ function directFilePathResult(search, roots) {
   }
 
   return [{ source: "windows", target: driveTargetForPath(filePath), path: filePath }];
+}
+
+function isPathLikeFilenameQuery(query) {
+  const normalized = String(query || "").trim().replace(/\\/g, "/");
+  return normalized.includes("/") || normalized.startsWith(".");
 }
 
 function runCommand(command, timeoutMs) {
@@ -388,7 +394,28 @@ function runFilenameSearch(search, timeoutMs = SEARCH_TIMEOUT_MS) {
     const results = [];
     let buffer = "";
     let settled = false;
-    const child = spawn(resolveRipgrepPath(), ["--files", "-0", ...roots], { windowsHide: true });
+    const child = spawn(
+      resolveRipgrepPath(),
+      [
+        "--files",
+        "-0",
+        "--hidden",
+        "--glob",
+        "!.git",
+        "--glob",
+        "!node_modules",
+        "--glob",
+        "!.cache",
+        "--glob",
+        "!.venv",
+        "--glob",
+        "!__pycache__",
+        "--glob",
+        "!dist",
+        ...roots,
+      ],
+      { windowsHide: true }
+    );
     const timeout = setTimeout(() => finish(new Error("Command timed out.")), timeoutMs);
 
     function finish(error) {
@@ -451,7 +478,11 @@ function shouldUseFilesystemFilenameSearch(search, roots) {
     return false;
   }
   const profileRoot = process.env.USERPROFILE ? normalizeComparableWindowsRoot(process.env.USERPROFILE) : "";
-  return search.root === ALL_WINDOWS_DRIVES || roots.some((root) => normalizeComparableWindowsRoot(root) !== profileRoot);
+  return (
+    search.root === ALL_WINDOWS_DRIVES ||
+    isPathLikeFilenameQuery(search.query) ||
+    roots.some((root) => normalizeComparableWindowsRoot(root) !== profileRoot)
+  );
 }
 
 function createWindowsSearchAdapter(options = {}) {

@@ -60,7 +60,8 @@ test("buildSearchCommand creates a filename search", () => {
   });
 
   assert.match(command[6], /find/);
-  assert.match(command[6], /-iname/);
+  assert.match(command[6], /-type f -o -type d/);
+  assert.match(command[6], /grep -z -i -F/);
   assert.match(command[6], /timeout 12s/);
   assert.match(command[6], /head -z -n 10/);
 });
@@ -78,8 +79,9 @@ test("buildSearchCommand adds last edited filter to filename search", () => {
   assert.match(command[6], /rg --files -0/);
   assert.match(command[6], /grep -z -i -F/);
   assert.match(command[6], /-mtime -7/);
-  assert.match(command[6], /xargs -0 -r -I\{\} find "\{\}" -maxdepth 0 -mtime -7 -print0/);
-  assert.match(command[6], /\*invoice\*/);
+  assert.match(command[6], /python3 -c/);
+  assert.match(command[6], /os\.path\.getmtime/);
+  assert.match(command[6], /grep -z -i -F -- '\\''invoice'\\''/);
 });
 
 test("buildSearchCommand adds last edited filter to content search", () => {
@@ -108,8 +110,9 @@ test("buildSearchCommand quotes filename search patterns for the shell", () => {
     maxResults: 10,
   });
 
-  assert.match(command[6], /\*\$\(touch\*/);
-  assert.match(command[6], /\*\/tmp\/wsl-search-bad\)\*/);
+  assert.match(command[6], /grep -z -i -F -- '\\''\\\$\(touch'\\''/);
+  assert.match(command[6], /grep -z -i -F -- '\\''\/tmp\/wsl-search-bad\)'\\''/);
+  assert.doesNotMatch(command[6], /\{;/);
 });
 
 test("buildSearchCommand turns spaced filename searches into required terms", () => {
@@ -121,8 +124,49 @@ test("buildSearchCommand turns spaced filename searches into required terms", ()
     maxResults: 10,
   });
 
-  assert.match(command[6], /\*project\*/);
-  assert.match(command[6], /\*notes\*/);
+  assert.match(command[6], /grep -z -i -F -- '\\''project'\\''/);
+  assert.match(command[6], /grep -z -i -F -- '\\''notes'\\''/);
+});
+
+test("buildSearchCommand includes directories in WSL filename searches", () => {
+  const command = buildSearchCommand({
+    distro: "OpenCockLab",
+    root: "/home",
+    query: "tdd-seam-and-deep-modules-prd-v2.md",
+    mode: "filename",
+    maxResults: 10,
+  });
+
+  assert.match(command[6], /-type f -o -type d/);
+  assert.match(command[6], /grep -z -i -F/);
+  assert.match(command[6], /tdd-seam-and-deep-modules-prd-v2\.md/);
+});
+
+test("buildSearchCommand resolves exact WSL path-like filename searches before broad search", () => {
+  const command = buildSearchCommand({
+    distro: "OpenCockLab",
+    root: "/home",
+    query: "/home/prop_/.codex/plans/tdd-seam-and-deep-modules-prd-v2.md",
+    mode: "filename",
+    maxResults: 10,
+  });
+
+  assert.match(command[6], /if \[ -e/);
+  assert.match(command[6], /\\\$candidate/);
+  assert.match(command[6], /\/home\/prop_\/\.codex\/plans\/tdd-seam-and-deep-modules-prd-v2\.md/);
+});
+
+test("buildSearchCommand normalizes WSL UNC filename path queries", () => {
+  const command = buildSearchCommand({
+    root: "/home",
+    query: "\\\\wsl.localhost\\OpenCockLab\\home\\prop_\\.codex\\plans\\tdd-seam-and-deep-modules-prd-v2.md",
+    mode: "filename",
+    maxResults: 10,
+  });
+
+  assert.deepEqual(command.slice(0, 3), ["wsl.exe", "-d", "OpenCockLab"]);
+  assert.match(command[6], /\/home\/prop_\/\.codex\/plans\/tdd-seam-and-deep-modules-prd-v2\.md/);
+  assert.doesNotMatch(command[6], /wsl\.localhost/);
 });
 
 test("parseSearchOutput preserves paths with spaces", () => {
